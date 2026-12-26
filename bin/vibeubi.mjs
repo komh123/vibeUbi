@@ -90,31 +90,85 @@ async function discoverAll(ctx) {
 
 /* ───────────────────────────── commands ───────────────────────────── */
 
+async function watchChanges() {
+  const { watch } = await import("./watch.mjs")
+  return watch({ root: ROOT, argv, base: val(cmd === "checklist" ? "since" : "base", undefined),
+    interval: Number(val("interval-ms", "2000")) })
+}
+
+async function deliveryBase() {
+  if (val("since", "")) return val("since")
+  try { return JSON.parse(await readFile(join(ROOT, ".vibeubi/delivery/baseline.json"), "utf8")).commit }
+  catch (e) { if (e.code !== "ENOENT") throw e }
+}
+
+// A planning aid, never permission to omit a step, skip a gate or accept debt.
+async function refreshForDelivery(config, base) {
+  if (!config.coverageGap || (!base && !config.coverageGap.defaultBase)) return
+  const { syncAcceptance } = await import("../packages/ship/src/acceptance-sync.mjs")
+  const { summary, reportPath, baseSha, headSha } = await syncAcceptance({ root: ROOT, config, base })
+  return { ...summary, reportPath, baseSha, headSha, evidence: false }
+}
+
 const COMMANDS = {
+  async "acceptance-sync"() {
+    if (flag("base") && !val("base")) throw Error("--base requires a Git reference")
+    if (flag("watch")) return watchChanges()
+    if (flag("ack")) throw Error("acceptance-sync does not acknowledge gaps")
+    const config = await loadConfig()
+    if (!config) throw Error("acceptance-sync needs a project config")
+    const { syncAcceptance } = await import("../packages/ship/src/acceptance-sync.mjs")
+    const format = val("format", "text")
+    const fail = flag("fail-on-uncovered") ? val("fail-on-uncovered", "all") : false
+    if (!["text", "json"].includes(format) || !["all", "foreign", false].includes(fail)) throw Error("Expected --format text|json and --fail-on-uncovered [all|foreign]")
+    const report = await syncAcceptance({ root: ROOT, config, base: val("base", undefined) })
+    const { summary, gaps, focusIds, review } = report
+    if (format === "json") say(JSON.stringify(report, null, 2))
+    else {
+      say(`Acceptance plan · ${summary.files} changed · ${summary.selected} candidate IDs · ${gaps.length} gaps · ${summary.review} to review · no tests run`)
+      if (focusIds.length) say("Specific single-owner matches: " + JSON.stringify(focusIds))
+      for (const gap of gaps) say(`${gap.severity} ${JSON.stringify(gap.path)} → ${gap.draftPath}`)
+      if (review.length) say("Review: " + JSON.stringify(review))
+      say(report.reportPath)
+    }
+    process.exitCode = (fail === "foreign" ? summary.red : fail === "all" ? gaps.length : 0) ? 1 : 0
+  },
+  async timings() {
+    if (flag("run") && !val("run")) throw Error("--run requires a delivery run ID")
+    if (!["text", "json"].includes(val("format", "text"))) throw Error("Expected --format text|json")
+    const { deliveryTimings, formatTimings } = await import("../packages/ship/src/timings.mjs")
+    const result = await deliveryTimings({ root: ROOT, runId: val("run", undefined) })
+    say(val("format", "text") === "json" ? JSON.stringify(result, null, 2) : formatTimings(result))
+  },
   async checklist() {
+    if (flag("watch")) return watchChanges()
     const config = await loadConfig()
     if (!config?.delivery) throw Error('Declare config.delivery features and steps first')
     const { checklist } = await import('../packages/ship/src/delivery.mjs')
-    const refresh = async () => {
-      const result = await checklist({ root: ROOT, config: config.delivery, full: flag('full'), major: val('major', ''), baseline: val('since', undefined) })
-      say(JSON.stringify(result, null, 2))
-      return result
-    }
-    await refresh()
-    if (flag('watch')) {
-      // Config is reloaded by a fresh process each tick; edits to declarations
-      // are not hidden behind the ESM import cache.
-      const { spawnSync } = await import('node:child_process')
-      setInterval(() => spawnSync(process.execPath, [new URL(import.meta.url).pathname, 'checklist', '--root', ROOT, ...(val('since', '') ? ['--since', val('since', '')] : [])], { stdio: 'inherit' }), 5000)
-    }
+    const baseline = await deliveryBase()
+    const acceptance = await refreshForDelivery(config, baseline)
+    const result = await checklist({ root: ROOT, config: config.delivery, full: flag('full'), major: val('major', ''), baseline })
+    say(JSON.stringify({ ...result, acceptance }, null, 2))
+  },
+  async prepare() {
+    return COMMANDS.deliver()
   },
   async deliver() {
+    if (flag('watch')) throw Error('Use checklist --watch to refresh plans without executing commands')
     const config = await loadConfig()
     if (!config?.delivery) throw Error('Declare config.delivery features and steps first')
-    const { deliver } = await import('../packages/ship/src/delivery.mjs')
-    const result = await deliver({ root: ROOT, config: config.delivery, full: flag('full'), major: val('major', ''), baseline: val('since', undefined),
-      emit: e => { if (e.kind === 'step') say(`${e.id}: ${e.state}`); if (e.kind === 'failure') bad(`${e.id}: ${e.reason}`); if (e.kind === 'skipped') say(`${e.id}: skipped${e.category ? ` (${e.category})` : ''} — ${e.reason}`) } })
-    say(`${result.mode ?? 'planning'} delivery: ${result.status} — ${result.outDir}`)
+    const { deliver, prepare } = await import('../packages/ship/src/delivery.mjs')
+    const run = cmd === 'prepare' ? prepare : deliver
+    const baseline = await deliveryBase()
+    const acceptance = await refreshForDelivery(config, baseline)
+    if (acceptance) say(`Acceptance plan: ${acceptance.gaps} gaps · ${acceptance.review} for review · ${acceptance.reportPath}`)
+    const result = await run({ root: ROOT, config: config.delivery, full: flag('full'), major: val('major', ''), baseline: val('since', undefined),
+      emit: e => { if (e.kind === 'step') say(`${e.id}: checking`); if (e.kind === 'failure') bad(`${e.id}: ${e.reason}`); if (e.kind === 'skipped') say(`${e.id}: skipped${e.category ? ` (${e.category})` : ''} — ${e.reason}`) } })
+    for (const execution of ['ran', 'reused']) {
+      const ids = Object.keys(result.steps).filter(id => result.steps[id].execution === execution)
+      if (ids.length) say(`${execution} (${ids.length}) · ${ids.join(', ')}`)
+    }
+    say(`${result.mode ?? 'planning'} ${result.kind}: ${result.status} — ${result.outDir}`)
     if (result.error) bad(result.error)
     process.exitCode = result.status === 'passed' ? 0 : 1
   },
@@ -686,14 +740,16 @@ ${C.bold}vibeubi${C.off} — the gate that remembers so you do not have to
   ${C.bold}viz${C.off}       export a diagram IR   --format ir|archify|mermaid
   ${C.bold}scan${C.off}      S0–S4 security layers  --layer S0,S1,S2,S4 [--base URL]
   ${C.bold}adopt${C.off}     claim every orphan  [--dry-run] [--only area=x]
-  ${C.bold}ship${C.off}      verify → [pre-swap-health] → build → swap → prove → sweep → gate → probe → [post-swap acceptance] → report
-            ([ ] = only if the project declares "acceptance")
+  ${C.bold}ship${C.off}      run declared delivery steps (legacy target: ship --full)
   ${C.bold}probe${C.off}     order the skill step, or judge what it returned  [--judge] [--artifact ID]
             no config needed: --declared <file> --base <url> --artifact <id>
   ${C.bold}diagnose${C.off}  run EVERY verify step, past every red, and list all failures  [--only a,b]
             never deploy evidence — use it before a slow gate, so one run shows everything
   ${C.bold}checklist${C.off} print the incremental delivery checklist (which declared steps this change selects)  [--full] [--major R] [--since SHA] [--watch]
-  ${C.bold}deliver${C.off}   run the selected delivery steps; reuse pinned builds, never skip a selected check  [--full] [--major R] [--since SHA]
+  ${C.bold}prepare${C.off}   warm selected pinned builds and offline tests only [--since SHA]
+  ${C.bold}deliver${C.off}   run the selected steps with verified reuse for eligible builds and offline tests  [--full] [--major R] [--since SHA]
+  ${C.bold}acceptance-sync${C.off}  refresh impacted acceptance IDs, review list and drafts [--base REF] [--watch] [--format json] [--fail-on-uncovered all|foreign]
+  ${C.bold}timings${C.off}   show delivery durations and critical path [--run ID] [--format json]
   ${C.bold}status${C.off}    print .vibeubi/delivery/status.json (the delivery in progress, or the last one)
   ${C.bold}rollback${C.off}  put the previous build back, and prove it
   ${C.bold}init${C.off}      probe the project and write a config  [--dry-run] [--force]
@@ -753,5 +809,5 @@ export default {
 const fn = COMMANDS[cmd] ?? COMMANDS.help
 Promise.resolve(fn()).catch((err) => {
   bad(err instanceof Error ? err.message : String(err))
-  process.exit(3)
+  process.exit(err?.code === 'COVERAGE_GAP_USAGE' ? 2 : 3)
 })
