@@ -46,7 +46,10 @@ vibeubi rollback                # previous build back — and proved
 vibeubi viz --format archify    # diagram IR
 ```
 
-### What `ship` does, in order
+### Legacy target with `ship --full`
+
+Projects with a delivery graph follow [incremental delivery](INCREMENTAL.md).
+The following sequence applies to the legacy target adapter.
 
 ```
 verify → [pre-swap-health] → build → swap → prove → sweep → gate → probe → [post-swap acceptance] → report
@@ -142,6 +145,9 @@ acknowledges a list with `--ack --by <name> --note <why>`; the acknowledgement e
 or any gapped file changes. Full design and config: [COVERAGE-GAP.md](COVERAGE-GAP.md).
 
 ## Incremental delivery (default for declared delivery projects)
+
+See [preparing a release](INCREMENTAL.md) for `acceptance-sync`, the change watcher,
+`prepare`, test discovery, offline test receipts, concurrency and `timings`.
 
 `vibeubi checklist [--since <commit>] [--watch]` refreshes the feature/step list.
 `vibeubi ship` (alias `deliver`) runs read-only preflight, affected builds, selected

@@ -24,6 +24,8 @@
     "./viz": "./packages/viz/src/archify.mjs",
     "./adapters/*": "./packages/adapters/src/*",
     "./delivery": "./packages/ship/src/delivery.mjs",
+    "./acceptance-sync": "./packages/ship/src/acceptance-sync.mjs",
+    "./timings": "./packages/ship/src/timings.mjs",
     "./coverage-gap": "./packages/ship/src/coverage-gap.mjs",
     "./artifacts": "./packages/ship/src/artifacts.mjs"
   },
@@ -55,6 +57,7 @@
     "bin",
     "packages",
     "docs",
+    "examples/incremental.config.mjs",
     "README.md",
     "LICENSE"
   ],

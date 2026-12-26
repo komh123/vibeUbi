@@ -10,10 +10,16 @@ decays silently.** Features decay. So does the security surface.
 npx vibeubi plan        # what a run would do; touches nothing
 npx vibeubi orphans     # everything discovered that nobody claimed
 npx vibeubi diagnose    # every verify step past every red — find ALL that is broken in one run (never evidence)
-npx vibeubi ship        # verify → [pre-swap-health] → build → swap → prove → sweep → gate → probe → [post-swap acceptance] → report
+npx vibeubi checklist --since <deployed-sha> --watch  # refresh on edits and merges
+npx vibeubi prepare     # prebuild opted-in artifacts and run deterministic offline suites
+npx vibeubi ship        # run the selected graph including the adapter's deployment and proof
+npx vibeubi timings     # inspect durations and the longest dependency chain
 ```
 
 ---
+
+For the incremental path see [preparing a release](docs/INCREMENTAL.md).
+For a legacy target without a delivery graph, use `ship --full`.
 
 ## Why "remembering" is the real problem
 
@@ -164,7 +170,7 @@ npm run verify    # typecheck + unit tests + the end-to-end smoke checks
 
 ```
 init · orphans · adopt · plan · scan · roster · viz · find · probe
-checklist · deliver · status · ship · diagnose · rollback · guard · coverage-gap · help
+checklist · prepare · deliver · status · ship · diagnose · rollback · guard · coverage-gap · acceptance-sync · timings · help
 ```
 
 `vibeubi help` lists them; `docs/COMMANDS.md` describes each. `ship` and
