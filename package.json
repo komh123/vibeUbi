@@ -58,6 +58,8 @@
     "packages",
     "docs",
     "examples/incremental.config.mjs",
+    "examples/acceptance-sync.yml",
+    "examples/post-merge",
     "README.md",
     "LICENSE"
   ],

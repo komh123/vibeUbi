@@ -49,6 +49,22 @@ production credentials. Neither watcher fetches a remote branch or installs Git 
 
 ## On each merge into the integration branch
 
+Use the [push workflow](../examples/acceptance-sync.yml) for a trusted
+integration branch. Adjust the branch, runtime and installation for your
+project. Set the repository variable `DEPLOYED_SHA` to the last verified
+deployment and advance it only after successful promotion. The job has no
+deployment step. It cancels superseded work because each new head compares
+the whole range against the same base. Run in a private repository if file
+names and acceptance IDs are sensitive.
+
+For local merges without a long-running watcher, the optional
+[post-merge hook](../examples/post-merge) uses the project's installed binary.
+Install it only in a trusted clone with a deployed baseline or configured
+default base. Inspect `git config --get core.hooksPath` and existing hooks
+first. Integrate with an existing hook instead of overwriting it. The hook
+runs after Git has merged and cannot reject a merge. Use the watcher for
+edits, new commits, rebases and other changes between merges.
+
 In the trusted push job, check out the merged commit with enough Git history,
 install the pinned package, and supply the last deployed SHA from the release
 record. Run the following step even when a previous job already tested the PR.
@@ -91,6 +107,9 @@ vibeubi timings
 4. Inspect `vibeubi timings [--run ID] [--format json]` for a delivery.
    Wall time is distinct from the sum of concurrent durations. New step rows
    measure source checks, key computation, execution and observations.
+   `sourceChecks` counts guard requests, actual byte scans and total scan
+   time after the initial source snapshot. Requests waiting together share
+   a scan. A request arriving during a scan always waits for a new one.
    For historical reports log timestamps are estimates only. The longest
    dependency chain ignores contention and serial fences.
 

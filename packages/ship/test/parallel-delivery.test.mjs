@@ -172,3 +172,19 @@ test('pinned outputs cannot make deployment, live observation or rollback reusab
   }
   assert.deepEqual(calls, [...phases, ...phases])
 })
+
+test('independent steps share waiting guards with a separate final source scan', timeout, async t => {
+  const { deliveryTimings, formatTimings } = await import('../src/timings.mjs')
+  const f = await fixture(t, [step('one'), step('two')])
+  const together = rendezvous()
+  const report = await deliver({ ...f, execute: async () => { await together(); return {ok:true} } })
+  assert.equal(report.status, 'passed')
+  assert.equal(report.sourceChecks.requests, 5, 'two before, two after, one before baseline')
+  assert.equal(report.sourceChecks.scans, 3, 'one scan per group of waiting callers')
+  const timing = await deliveryTimings({ root: f.root })
+  assert.deepEqual(timing.sourceChecks, report.sourceChecks)
+  assert.match(formatTimings(timing), /5 requests · 3 scans/)
+  const next = await deliver({ ...f, changed: ['source'], config: { ...f.config, concurrency: 1 }, execute: async () => ({ok:true}) })
+  assert.equal(next.sourceChecks.requests, 5)
+  assert.equal(next.sourceChecks.scans, 5)
+})

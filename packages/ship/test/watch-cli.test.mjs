@@ -22,11 +22,7 @@ async function fixture(t) {
   return { root, git, write, args, base }
 }
 
-test('watch picks up an actual merge, untracked changes and a second edit without changing the index', {timeout:30000}, async t => {
-  const {root, args, git, write, base} = await fixture(t)
-  git('checkout','-b','pr')
-  await write('app/page.tsx','<div data-testid="new-page" />')
-  git('add','.'); git('commit','-m','new'); git('checkout','main')
+function startWatch(root, args, file = '.vibeubi/acceptance-sync/report.json') {
   const proc = spawn(process.execPath,[...args,'--watch','--interval-ms','200'], {stdio:['ignore','pipe','pipe']})
   const exit = once(proc, 'exit')
   let errors = ''
@@ -34,24 +30,71 @@ test('watch picks up an actual merge, untracked changes and a second edit withou
   proc.stdout.resume()
   async function until(condition) {
     for(let i=0;i<80;i++) {
-      const report = await readFile(join(root,'.vibeubi/acceptance-sync/report.json'),'utf8').then(JSON.parse).catch(()=>null)
-      if (report && condition(report)) return report
+      const report = await readFile(join(root,file),'utf8').then(JSON.parse).catch(()=>null)
+      if (condition(report, errors)) return report
       if (proc.exitCode !== null) break
       await delay(80)
     }
     assert.fail('watch did not refresh ' + errors)
   }
+  return { until, stop: async () => { proc.kill('SIGTERM'); await exit } }
+}
+
+test('watch picks up an actual merge, untracked changes and a second edit without changing the index', {timeout:30000}, async t => {
+  const {root, args, git, write, base} = await fixture(t)
+  git('checkout','-b','pr')
+  await write('app/page.tsx','<div data-testid="new-page" />')
+  git('add','.'); git('commit','-m','new'); git('checkout','main')
+  const { until, stop } = startWatch(root, args)
   try {
-    await until(r=>r.headSha === base)
+    await until(r=>r?.headSha === base)
     git('merge','--no-ff','pr','-m','merged PR')
-    const merged = await until(r=>r.summary.merges === 1)
+    const merged = await until(r=>r?.summary.merges === 1)
     assert.deepEqual(merged.selectedIds,['web'])
     await write('app/Other.tsx', 'export function Other(){return 1}')
-    const first = await until(r=>r.summary.worktree === 1)
+    const first = await until(r=>r?.summary.worktree === 1)
     await write('app/Other.tsx', 'export function Other(){return 2}')
-    await until(r=>r.fingerprint !== first.fingerprint)
+    await until(r=>r && r.fingerprint !== first.fingerprint)
     assert.equal(git('status','--porcelain'),'?? app/Other.tsx')
-  } finally { proc.kill('SIGTERM'); await exit }
+  } finally { await stop() }
+})
+
+test('watch uses the configured default even when a stale delivery commit is unavailable', {timeout:30000}, async t => {
+  const { root, write, base } = await fixture(t)
+  await mkdir(join(root, '.vibeubi/delivery'), {recursive:true})
+  await write('.vibeubi/delivery/baseline.json', JSON.stringify({ commit: 'no-longer-in-history' }))
+  await write('custom.mjs', `export default {coverageGap:{defaultBase:async () => '${base}'}}`)
+  const { until, stop } = startWatch(root, [cli, 'acceptance-sync', '--config', join(root, 'custom.mjs'), '--root', root])
+  try {
+    await until(r => r?.baseSha === base)
+    await write('app/profile.tsx', 'export function Profile() {}')
+    await until(r => r?.gaps.some(g => g.path === 'app/profile.tsx'))
+  } finally { await stop() }
+})
+
+test('checklist watch retries malformed locks, waits for a live owner and leaves a dead lock intact', {timeout:30000}, async t => {
+  const { root, write, base } = await fixture(t)
+  const lock = '.vibeubi/delivery/lock.json', file = '.vibeubi/checklist.json'
+  await mkdir(join(root, '.vibeubi/delivery'), {recursive:true})
+  await write(lock, '{')
+  const args = [cli, 'checklist', '--since', base, '--config', join(root, 'custom.mjs'), '--root', root]
+  const { until, stop } = startWatch(root, args, file)
+  try {
+    await until((_, errors) => errors.includes('lock.json: invalid JSON'))
+    await write(lock, JSON.stringify({pid:process.pid}))
+    await write('app/profile.tsx', 'export function Profile() {}')
+    await delay(700)
+    assert.equal(JSON.parse(await readFile(join(root, lock))).pid, process.pid)
+    await write(lock, '{"pid":0}')
+    await until((_, errors) => errors.includes('Invalid PID in delivery lock'))
+    await assert.rejects(readFile(join(root, file)), {code:'ENOENT'})
+    const exited = spawnSync(process.execPath, ['--version'], {stdio:'ignore'})
+    assert.equal(exited.status, 0)
+    const stale = JSON.stringify({pid:exited.pid})
+    await write(lock, stale)
+    await until(r => r?.changed.includes('app/profile.tsx'))
+    assert.equal(await readFile(join(root, lock), 'utf8'), stale)
+  } finally { await stop() }
 })
 
 test('sync and checklist share a base, refresh diagnostics and surface an uncovered page before shipping', async t => {
@@ -91,4 +134,32 @@ test('the shipped example reuses prepared steps and reruns exactly the suite tha
   assert.match(log, /reused \(2\) · web, search/)
   const report = JSON.parse(await readFile(join(root,'.vibeubi/delivery/status.json')))
   assert.equal(report.steps.cart.offlineTest.passed, 2)
+})
+
+test('post-merge integration updates the inventory without a watcher or changing existing work', async t => {
+  const { root, git, write, base } = await fixture(t)
+  const { copyFile, chmod } = await import('node:fs/promises')
+  await write('.gitignore', '.vibeubi/\nnode_modules/\n')
+  await write('vibeubi.config.mjs', "export {default} from './custom.mjs'")
+  git('add', '.'); git('commit','-qm','configure')
+  await mkdir(join(root,'node_modules/.bin'), {recursive:true})
+  await write('node_modules/.bin/vibeubi', '#!/bin/sh\nexec "$UBI_NODE" "$UBI_CLI" "$@"\n')
+  await chmod(join(root,'node_modules/.bin/vibeubi'), 0o755)
+  const hook = join(root, '.git/hooks/post-merge')
+  await mkdir(join(root,'.git/hooks'), {recursive:true})
+  await copyFile(resolve(import.meta.dirname,'../../../examples/post-merge'), hook)
+  await chmod(hook,0o755)
+  git('config','core.hooksPath',join(root,'.git/hooks'))
+  git('checkout','-b','feature')
+  await write('app/cart.tsx','export function Cart() {}')
+  git('add', '.'); git('commit','-qm','feature'); git('checkout','main')
+  execFileSync('git',['merge','--no-ff','-m','merge feature','feature'], {cwd:root, stdio:'pipe',
+    env:{...process.env, DEPLOYED_SHA:base, UBI_NODE:process.execPath, UBI_CLI:cli}})
+  const report = JSON.parse(await readFile(join(root,'.vibeubi/acceptance-sync/report.json')))
+  assert.equal(report.headSha,git('rev-parse','HEAD'))
+  assert.equal(report.baseSha,base)
+  assert.equal(report.summary.merges,1)
+  assert.ok(report.items.some(row => row.path === 'app/cart.tsx'))
+  assert.equal(report.evidence, false)
+  assert.equal(git('status','--porcelain'),'')
 })

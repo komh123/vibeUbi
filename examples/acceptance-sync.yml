@@ -1,0 +1,32 @@
+# Copy to .github/workflows/ in a trusted integration repository.
+# Set DEPLOYED_SHA to the last verified deployment, updating it after promotion.
+name: Refresh acceptance after merge
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: acceptance-sync-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - name: Refresh the merged tree and reject unverified coverage
+        env:
+          DEPLOYED_SHA: ${{ vars.DEPLOYED_SHA }}
+        run: |
+          set -eu
+          : "${DEPLOYED_SHA:?Set the last deployed commit in the repository variables}"
+          git merge-base --is-ancestor "$DEPLOYED_SHA" HEAD
+          ./node_modules/.bin/vibeubi acceptance-sync --base "$DEPLOYED_SHA" --fail-on-uncovered all

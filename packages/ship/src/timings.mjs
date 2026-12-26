@@ -93,7 +93,11 @@ export async function deliveryTimings({ root, runId }) {
       execution: row?.execution ?? null, elapsedMs, timingMs, logWindowMs })
   }
   const phases = Array.from(Map.groupBy(steps, s => s.phase), ([phase, group]) => ({ phase, ...summarize(group) }))
+  const { requests, scans, scanMs } = report.sourceChecks ?? {}
+  const sourceChecks = Number.isSafeInteger(requests) && Number.isSafeInteger(scans) && requests >= scans &&
+    scans >= 0 && Number.isFinite(scanMs) && scanMs >= 0 ? { requests, scans, scanMs } : null
   return {
+    ...(sourceChecks && { sourceChecks }),
     kind: 'diagnostic', runId: report.runId, mode: report.mode, status: report.status,
     wallMs: duration(timestamp(report.startedAt), timestamp(report.finishedAt)),
     totals: summarize(steps), phases, criticalPath: criticalPath(selected, steps), steps,
@@ -114,6 +118,10 @@ export function formatTimings(result) {
       (totals.reused ? ` (${time(totals.reusedMs)})` : ''),
     ...phases.map(p => `  ${p.phase}  ${time(p.stepMs)}  (${p.timed}/${p.count} timed)`),
   ]
+  if (result.sourceChecks) {
+    const { requests, scans, scanMs } = result.sourceChecks
+    lines.push(`Source checks · ${requests} requests · ${scans} scans · ${time(scanMs)} scanning`)
+  }
   if (totals.measured) {
     lines.push(`Measured (${totals.measured} steps)  ${fields.map(k => `${k} ${time(totals.timingMs[k])}`).join(' · ')}`)
   }

@@ -324,10 +324,12 @@ export async function syncAcceptance({ root, config, base, head = "HEAD" }) {
 export async function acceptanceWatchKey({ root, base }) {
   root = await realpath(root)
   const head = await revision(root, "HEAD")
+  // Only the child knows whether the project's defaultBase takes precedence.
+  // Observe the fallback file for changes without requiring it to resolve.
+  let ref = base ? await revision(root, base) : null
   if (!base) {
-    try { base = JSON.parse(await readSource(root, ".vibeubi/delivery/baseline.json")).commit }
+    try { ref = digest(await readSource(root, ".vibeubi/delivery/baseline.json")) }
     catch (e) { if (e.code !== "ENOENT") throw e }
   }
-  const ref = base ? await revision(root, base) : null
   return digest([head, ref, (await snapshot(root, head)).key])
 }

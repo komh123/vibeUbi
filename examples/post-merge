@@ -1,0 +1,11 @@
+#!/bin/sh
+# Opt in only in a trusted working tree. Project configuration is executable.
+# The merge has already completed. A failed refresh requires attention.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+if [ -n "${DEPLOYED_SHA:-}" ]; then
+  set -- --base "$DEPLOYED_SHA"
+else
+  set --
+fi
+exec ./node_modules/.bin/vibeubi acceptance-sync "$@"

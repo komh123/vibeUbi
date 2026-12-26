@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
+import { batchSourceChecks } from './source-checks.mjs'
 import { preparationSteps } from './prepare.mjs'
 import { matchTestFiles, suiteFiles, withTestFiles } from './test-discovery.mjs'
 import { validateOfflineStep, observeTestLog, reusableTestIds } from './offline-receipt.mjs'
@@ -283,11 +284,17 @@ async function runDelivery({ root, config, full = false, major = '', baseline, c
   const outDir = join(home, runId); await mkdir(outDir)
   const report = { ...(preparing ? { kind: 'preparation', evidence: false } : { kind: 'delivery' }), countsAsFullVerification: false, runId, outDir, status: 'planning', steps: {}, startedAt: new Date().toISOString() }
   // One writer: a slow earlier checkpoint must never overwrite a later one.
-  let writer = Promise.resolve()
+  // Simultaneous steps may publish their rows in one pending checkpoint.
+  // A caller arriving after a write starts always waits for the next one.
+  let writer = Promise.resolve(), queued
   const save = () => {
-    const saved = writer.then(writeCheckpoint)
-    writer = saved.catch(() => {})
-    return saved
+    if (queued) return queued
+    queued = writer.then(() => {
+      queued = undefined
+      return writeCheckpoint()
+    })
+    writer = queued.catch(() => {})
+    return queued
   }
   async function writeCheckpoint() {
     if (report.plan) {
@@ -320,16 +327,25 @@ async function runDelivery({ root, config, full = false, major = '', baseline, c
     const generated = compileGlobs(config.generated ?? [])
     const files = (await sourceFiles(root)).filter(f => !generated(f))
     const hashSource = names => hashPaths(root, names, { batch: true })
+    const sourceBefore = await hashSource(files)
     for (const step of steps) if (step.testFiles !== undefined) {
       const planned = plannedById.get(step.id).tests
       if (json(await suiteFiles(root, files, step)) !== json(planned)) throw Error(`${step.id}: test inventory changed during planning`)
     }
-    const sourceBefore = await hashSource(files)
-    const checkSource = async () => {
-      const paths = await sourceFiles(root)
-      if (sourceBefore !== await hashSource(paths.filter(f => !generated(f)))) throw Error('Source changed during delivery; evidence invalidated')
-      return paths
+    // Group only requests made BEFORE a scan begins. A step finishing mid-scan
+    // always waits for a new observation of the entire frozen source tree.
+    const checks = report.sourceChecks = { requests: 0, scans: 0, scanMs: 0 }
+    const scan = async () => {
+      checks.scans++
+      const start = performance.now()
+      try {
+        const paths = await sourceFiles(root)
+        if (sourceBefore !== await hashSource(paths.filter(f => !generated(f)))) throw Error('Source changed during delivery; evidence invalidated')
+        return paths
+      } finally { checks.scanMs += performance.now() - start }
     }
+    const observeSource = config.concurrency > 1 ? batchSourceChecks(scan) : scan
+    const checkSource = () => { checks.requests++; return observeSource() }
     // No split means the hashes describe exactly the same bytes. A declared
     // subset keeps the v2 framing and sort order of the standalone public API.
     const rules = { testInputs: config.testInputs ?? [], buildInputs: config.buildInputs ?? [] }
